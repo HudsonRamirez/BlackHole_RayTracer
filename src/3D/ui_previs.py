@@ -7,10 +7,6 @@ from camera import Camera
 from black_hole import BlackHole
 from render import render_pass, render_image
 
-# --- Movie defaults (tweak if you like) ---
-MOVIE_FPS = 24
-MOVIE_SECONDS = 6            # total seconds -> total frames = FPS * SECONDS
-# ------------------------------------------
 
 class Previs:
     """
@@ -62,10 +58,12 @@ class Previs:
         self._rt_ax = None
 
         # Parent-provided knobs (set in main.py)
-        self.parent_rt_size   = lambda: (200, 200)
-        self.parent_max_steps = lambda: 3000
-        self.parent_h_base    = lambda: 0.014
-        self.parent_h_cap     = lambda: 0.20
+        self.parent_rt_size     = lambda: (200, 200)
+        self.parent_max_steps   = lambda: 3000
+        self.parent_h_base      = lambda: 0.014
+        self.parent_h_cap       = lambda: 0.20
+        self.parent_movie_fps     = lambda: 24
+        self.parent_movie_seconds = lambda: 6
 
         # Camera keyframes
         self.keyframes = []  # list of (r, th, ph, fov)
@@ -213,8 +211,8 @@ class Previs:
             return
 
         # Build smooth path (Catmull–Rom) and render frames
-        fps = MOVIE_FPS
-        total_frames = MOVIE_FPS * MOVIE_SECONDS
+        fps = self.parent_movie_fps()
+        total_frames = self.parent_movie_fps() * self.parent_movie_seconds()
         path = self._interpolate_cam_path(self.keyframes, total_frames)
 
         # Make output folder
@@ -325,33 +323,27 @@ class Previs:
         P_f  = np.concatenate(([fks[0]],  fks,  [fks[-1]]))
 
         seg_count = n - 1
-        frames_per_seg = max(1, total_frames // seg_count)
+
+        # Distribute total_frames evenly across segments (no remainder pad hack)
+        base = total_frames // seg_count
+        remainder = total_frames % seg_count
+        seg_counts = [base + (1 if i < remainder else 0) for i in range(seg_count)]
+
         frames = []
-
-        produced = 0
         for si in range(seg_count):
-            # control points for segment si (between key i and i+1)
             i0 = si
-            P0r, P1r, P2r, P3r   = P_r[i0+0],  P_r[i0+1],  P_r[i0+2],  P_r[i0+3]
-            P0t, P1t, P2t, P3t   = P_th[i0+0], P_th[i0+1], P_th[i0+2], P_th[i0+3]
-            P0p, P1p, P2p, P3p   = P_ph[i0+0], P_ph[i0+1], P_ph[i0+2], P_ph[i0+3]
-            P0f, P1f, P2f, P3f   = P_f[i0+0],  P_f[i0+1],  P_f[i0+2],  P_f[i0+3]
+            P0r, P1r, P2r, P3r = P_r[i0],   P_r[i0+1],  P_r[i0+2],  P_r[i0+3]
+            P0t, P1t, P2t, P3t = P_th[i0],  P_th[i0+1], P_th[i0+2], P_th[i0+3]
+            P0p, P1p, P2p, P3p = P_ph[i0],  P_ph[i0+1], P_ph[i0+2], P_ph[i0+3]
+            P0f, P1f, P2f, P3f = P_f[i0],   P_f[i0+1],  P_f[i0+2],  P_f[i0+3]
 
-            for k in range(frames_per_seg):
-                t = k / frames_per_seg
+            n_seg = seg_counts[si]
+            for k in range(n_seg):
+                t = k / n_seg
                 r  = self._catmull_rom_spline(P0r, P1r, P2r, P3r, t)
                 th = self._catmull_rom_spline(P0t, P1t, P2t, P3t, t)
                 ph = self._catmull_rom_spline(P0p, P1p, P2p, P3p, t)
                 f  = self._catmull_rom_spline(P0f, P1f, P2f, P3f, t)
                 frames.append((float(r), float(th), float(ph), float(f)))
-                produced += 1
-
-        # ensure exact total_frames by padding/truncation
-        # append final key if short
-        while produced < total_frames:
-            frames.append((float(rks[-1]), float(thks[-1]), float(ph_unw[-1]), float(fks[-1])))
-            produced += 1
-        if produced > total_frames:
-            frames = frames[:total_frames]
 
         return frames

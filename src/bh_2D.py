@@ -178,11 +178,6 @@ def run_sim():
                 X, Y = polar_to_cart(x[1], x[2])
                 ray["xs"].append(X); ray["ys"].append(Y)
 
-
-                # store Cartesian for drawing
-                X, Y = polar_to_cart(x[1], x[2])
-                ray["xs"].append(X); ray["ys"].append(Y)
-
             ray["x"] = x; ray["p"] = p
             ray["line"].set_data(ray["xs"], ray["ys"])
 

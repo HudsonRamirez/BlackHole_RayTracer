@@ -6,6 +6,13 @@ from numba import njit
 PI  = math.pi
 PIH = math.pi * 0.5
 
+# --- Integrator tuning constants ---
+RK4_THRESHOLD  = 8.0    # switch to RK4 inside this radius (gravitational radii)
+RK4_H_FACTOR   = 0.7    # step-size reduction multiplier for RK4 region
+STEP_SCALE_REF = 6.0    # reference radius for adaptive step scaling
+THETA_EPSILON  = 1e-6   # clamp theta away from poles
+SIN_EPSILON    = 1e-12  # prevent div-by-zero in sin(theta)
+
 # -------- Metric pieces (Schwarzschild, general M) --------
 @njit(cache=True, fastmath=True)
 def A(r, M):
@@ -24,7 +31,7 @@ def rhs_fast(x, p, M):
     dAdr  = 2.0 * M / (r * r)
     s = math.sin(th)
     c = math.cos(th)
-    s2 = max(s*s, 1e-12)
+    s2 = max(s*s, SIN_EPSILON)
 
     # dx/dλ = p
     dx0 = pt
@@ -37,17 +44,19 @@ def rhs_fast(x, p, M):
     dp0 = - (dAdr * invAr) * pt * pr
 
     # r: Γ^r_tt = 0.5 A dA/dr; Γ^r_rr = -0.5 dA/dr / A; Γ^r_θθ = -r A; Γ^r_φφ = -r A sin^2θ
-    dp1 = - (0.5 * Ar * dAdr) * (pt*pt) \
-          - (-0.5 * dAdr * invAr) * (pr*pr) \
-          - (-r * Ar) * (pth*pth) \
-          - (-r * Ar * s2) * (pph*pph)
+    # geodesic eq: dp/dλ = -Γ^μ_{αβ} p^α p^β
+    # Terms with negative Christoffels flip sign, giving positive contributions here
+    dp1 = - (0.5 * Ar * dAdr)   * (pt*pt) \
+          + (0.5 * dAdr * invAr) * (pr*pr) \
+          + (r * Ar)             * (pth*pth) \
+          + (r * Ar * s2)        * (pph*pph)
 
     # θ: Γ^θ_rθ=Γ^θ_θr=1/r ; Γ^θ_φφ = -sinθ cosθ
     dp2 = - (2.0 / r) * pr * pth \
-          - (-s * c) * (pph*pph)
+          + (s * c)         * (pph*pph)
 
     # φ: Γ^φ_rφ=Γ^φ_φr=1/r ; Γ^φ_θφ=Γ^φ_φθ = cotθ = cos/sin
-    cot = c / max(s, 1e-12)
+    cot = c / max(s, SIN_EPSILON)
     dp3 = - (2.0 / r) * pr * pph \
           - (2.0 * cot) * pth * pph
 
@@ -77,7 +86,7 @@ def rk2_step(x, p, h, M):
 @njit(cache=True, fastmath=True)
 def step_size(r, h_base, h_cap):
     # bigger steps far away
-    scale = (r / 6.0) ** 1.5
+    scale = (r / STEP_SCALE_REF) ** 1.5
     h = h_base * scale
     if h > h_cap:
         h = h_cap
@@ -87,18 +96,19 @@ def step_size(r, h_base, h_cap):
 def advance(x, p, M, r, h_base, h_cap):
     """
     Hybrid integrator:
-      - RK2 with larger step when r > 8 (weak curvature)
-      - RK4 with slightly smaller step when r <= 8 (strong curvature)
+      - RK2 with larger step when r > RK4_THRESHOLD (weak curvature)
+      - RK4 with smaller step (scaled by RK4_H_FACTOR) when r <= RK4_THRESHOLD (strong curvature)
     """
     h = step_size(r, h_base, h_cap)
-    if r > 8.0:
+    if r > RK4_THRESHOLD:
         return rk2_step(x, p, h, M)
     else:
-        return rk4_step(x, p, np.float32(h * 0.7), M)
+        return rk4_step(x, p, np.float32(h * RK4_H_FACTOR), M)
 
 # camera ray (static observer tetrad, forward = -e_r)
 @njit(cache=True, fastmath=True)
-def initial_state(ix, iy, W, H, fx, fy, r_cam, th_cam, ph_cam, M):
+def initial_state(ix, iy, W, H, fx, fy, r_cam, th_cam, ph_cam, M,
+                  sub_dx=np.float32(0.0), sub_dy=np.float32(0.0)):
     # cast scalars to float32 for consistency
     fx32  = np.float32(fx)
     fy32  = np.float32(fy)
@@ -107,9 +117,9 @@ def initial_state(ix, iy, W, H, fx, fy, r_cam, th_cam, ph_cam, M):
     ph_cam = np.float32(ph_cam)
     M = np.float32(M)
 
-    # NDC
-    u = np.float32(((ix + 0.5)/W) * 2.0 - 1.0)
-    v = np.float32(((iy + 0.5)/H) * 2.0 - 1.0)
+    # NDC — sub_dx/sub_dy shift within the pixel for super-sampling
+    u = np.float32(((ix + 0.5 + sub_dx)/W) * 2.0 - 1.0)
+    v = np.float32(((iy + 0.5 + sub_dy)/H) * 2.0 - 1.0)
 
     # local tetrad components (e_r, e_theta, e_phi)
     dr  = np.float32(-1.0)
@@ -124,7 +134,7 @@ def initial_state(ix, iy, W, H, fx, fy, r_cam, th_cam, ph_cam, M):
 
     Ar = A(r, M)
     sqrtA = np.float32(math.sqrt(Ar))
-    sinth = np.float32(max(math.sin(th), 1e-12))
+    sinth = np.float32(max(math.sin(th), SIN_EPSILON))
 
     # photon 4-momentum (coordinate basis)
     pt  = np.float32(1.0) / sqrtA
